@@ -3,29 +3,43 @@ from langchain.agents import create_agent
 from langchain.tools import tool
 from langchain_core.messages import HumanMessage
 from langchain_google_genai import ChatGoogleGenerativeAI
-from langchain_tavily import TavilySearch
-#from tavily import TavilyClient
+# from langchain_tavily import TavilySearch
+from tavily import TavilyClient
+
+from typing import List
+from pydantic import BaseModel, Field
 
 load_dotenv()
-# tavily = TavilyClient()
+tavily = TavilyClient()
 
-# @tool
-# def search(query: str) -> str:
-#     """
-#     This is a tool that searches over the internet
-#     Args:
-#         query: the query to search for
-#     Returns: 
-#         The search result
-#     """
-#     print(f'Searching for {query}')
-#     return tavily.search(query=query)
+
+class Source(BaseModel):
+    """Schema for a source used by the agent"""
+    url:str = Field(description="The URL of the source")
+    
+    
+class AgentResponse(BaseModel):
+    """Schema for agent response with answer and source"""
+    answer:str = Field(description="The agent's answer to the query")
+    sources:List[Source] = Field(default_factory=list, description="List pf spurces used to generate the answer")
+
+@tool
+def search(query: str) -> str:
+    """
+    This is a tool that searches over the internet
+    Args:
+        query: the query to search for
+    Returns: 
+        The search result
+    """
+    print(f'Searching for {query}')
+    return tavily.search(query=query)
 
 
 llm = ChatGoogleGenerativeAI(temperature=0, model="gemini-2.5-flash")
-# tools = [search]
-tools = [TavilySearch()]
-agent = create_agent(model=llm, tools=tools)
+tools = [search]
+# tools = [TavilySearch()]
+agent = create_agent(model=llm, tools=tools, response_format=AgentResponse)
 
 def main():
     print("Hello from langchain-course!")
