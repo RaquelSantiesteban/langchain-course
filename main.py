@@ -1,12 +1,8 @@
 from dotenv import load_dotenv
-from langchain_core.prompts import PromptTemplate
-from langchain_core.tools import Tool, render_text_description, tool
-from langchain_classic.tools import tool
+from langchain_classic.tools import tool, BaseTool
+from langchain_core.messages import HumanMessage, ToolMessage
 from langchain_groq import ChatGroq
-from langchain_core.agents import AgentAction, AgentFinish
-from typing import List, Union
-from langchain_classic.agents.output_parsers import ReActSingleInputOutputParser
-from langchain_classic.agents.format_scratchpad import format_log_to_str
+from typing import List
 
 from callbacks import AgentCallbackHandler
 
@@ -23,7 +19,7 @@ def get_text_length(text: str) -> int:
     return len(text)
 
 
-def find_tool_by_name(tools: List[Tool], tool_name: str) -> Tool:
+def find_tool_by_name(tools: List[BaseTool], tool_name: str) -> BaseTool:
     for tool in tools:
         if tool.name == tool_name:
             return tool
@@ -31,88 +27,51 @@ def find_tool_by_name(tools: List[Tool], tool_name: str) -> Tool:
 
 
 if __name__ == "__main__":
-    print("Hello ReAct")
+    print("Hello LangChain Tools (.bind_tools)!")
     tools = [get_text_length]
-    # the tool selection happens from this propmt:
-    template = """
-    Answer the following questions as best you can. You have access to the following tools:
-
-    {tools}
-
-    Use the following format:
-
-    Question: the input question you must answer
-    Thought: you should always think about what to do
-    Action: the action to take, should be one of [{tool_names}]
-    Action Input: the input to the action
-    Observation: the result of the action
-    ... (this Thought/Action/Action Input/Observation can repeat N times)
-    Thought: I now know the final answer
-    Final Answer: the final answer to the original input question
-
-    Begin!
-
-    Question: {input}
-    Thought: {agent_scratchpad}
-    """
-    # agent_scratchpad contains all the history so the llm does not repeat steps
-
-    prompt = PromptTemplate.from_template(template=template).partial(
-        tools=render_text_description(tools),
-        tool_names=", ".join([t.name for t in tools]),
-    )
-    # llms receive only text as input,
-    # so the tool list must be transformed into a string with the descriptions
-
+    
     llm = ChatGroq(
         temperature=0,
         model="llama-3.3-70b-versatile",
         callbacks=[AgentCallbackHandler()],
-        stop=[
-            "\nObservation",
-            "Observation:",
-            "\nObservation:",
-        ],
+        # podemos borrar los stop arguments (que prevenian alucinaciones)
     )
-    # stops generating after the Observation token
-    intermediate_steps = []  # to keep track of the history
+    # no necesitamos agent_scratchpad para la hisotry porque tenemos tool message que guarda el resultado de la tool
 
-    agent = (
-        {
-            "input": lambda x: x["input"],
-            "agent_scratchpad": lambda x: format_log_to_str(x["agent_scratchpad"]),
-        }
-        # format_log_to_str: transformar los pydantics en str para que el llm pueda entenderlo
-        | prompt
-        | llm
-        | ReActSingleInputOutputParser()
-    )
-    # ReActSingleInputOutputParser expects the output to be in one of two formats:
-    # 1: Action, Action Input
-    # 2:
+    llm_with_tools = llm.bind_tools(tools) #da al llm toda las descripciones de las tools
 
-    agent_step = ""
-    while not isinstance(agent_step, AgentFinish):
-        # agent_step puede ser o de clase AgentAction, o de clase AgentFinish
-        # AgentAction tiene la infor para runnear la tool y darnos la observation (result of the tool)
-        agent_step: Union[AgentAction, AgentFinish] = agent.invoke(
-            {
-                "input": "What is the length in characters of the text DOG?",
-                "agent_scratchpad": intermediate_steps,
-            }
-        )
-        print(agent_step)
+    # Start conversation
+    messages = [HumanMessage(content="What is the length of the word: DOG")] #esta variable va a ser nuestro agent_scratchpad
+    #(se appendea en esta variable)
+    
+    while True:
+        ai_message = llm_with_tools.invoke(messages)
+        
+        # If the model decides to call tools, execute them and return results
+        tool_calls = getattr(ai_message, "tool_calls", None) or []
+        #en el result tenemos el field tool_calls: Non-empty -> llama a tool
+        #es una lista asi que puede haber multiples llamadas
+        if len(tool_calls) > 0:
+            messages.append(ai_message)
+            for tool_call in tool_calls:
+                # tool_call is typically a dict with keys: id, type, name, args
+                tool_name = tool_call.get("name")
+                tool_args = tool_call.get("args", {})
+                tool_call_id = tool_call.get("id")
 
-        if isinstance(agent_step, AgentAction):
-            # si es de clase agentaction, se coge el nombre de la tool, se busca, y se runnea
-            tool_name = agent_step.tool
-            tool_to_use = find_tool_by_name(tools, tool_name)
-            tool_input = agent_step.tool_input
-            observation = tool_to_use.func(str(tool_input))
-            print(f"{observation=}")
-            intermediate_steps.append(
-                (agent_step, str(observation))
-            )  # para guardar la history del step en cada iteración
+                tool_to_use = find_tool_by_name(tools, tool_name)
+                observation = tool_to_use.invoke(tool_args)
+                print(f"observation={observation}")
 
-    if isinstance(agent_step, AgentFinish):
-        print(agent_step.return_values)
+                messages.append(
+                    ToolMessage(content=str(observation), tool_call_id=tool_call_id)
+                ) 
+                #toolid ayuda (a nosotros y al LLM) a matchear el result de tool execution to the function call
+                #muy util en parallel calling
+            # Continue loop to allow the model to use the observations
+            continue
+
+        # No tool calls -> final answer
+        print(ai_message.content)
+        break
+    #al final, message tiene: HumanMessage, AIMessage, ToolMessage, AIMessage (final answer)
